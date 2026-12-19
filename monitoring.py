@@ -14,7 +14,7 @@ def log_prediction(input_df: pd.DataFrame, score: float) -> None:
     row = input_df.iloc[0].to_dict()
     row["score"] = round(float(score), 4)
     row["timestamp"] = datetime.now().isoformat(timespec="seconds")
-    new_file = not LOG_FILE.exists()
+    new_file = not LOG_FILE.exists() or LOG_FILE.stat().st_size == 0
     with open(LOG_FILE, "a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(row.keys()))
         if new_file:
@@ -32,6 +32,8 @@ def drift_report(train_csv="heart_2020_cleaned.csv", min_rows=30):
         return
     train = pd.read_csv(train_csv).drop_duplicates()
     train = train.rename(columns={"Sex": "gender", "Race": "origin"})
+    train["BMI"] = train["BMI"].clip(lower=15, upper=60)
+    train["SleepTime"] = train["SleepTime"].clip(lower=3, upper=12)
 
     print(f"Compared {len(live)} live rows with {len(train)} training rows\n")
     for col in NUM_COLS:
@@ -39,10 +41,17 @@ def drift_report(train_csv="heart_2020_cleaned.csv", min_rows=30):
         print(f"{col:16s} KS p-value = {p:.4f}  {'DRIFT' if p < 0.05 else 'ok'}")
 
     for col in [c for c in live.columns if c not in NUM_COLS + ["score", "timestamp"]]:
-        cats = sorted(set(train[col]) | set(live[col]))
+        if col not in train.columns:
+            continue
+        live_vals = live[col].dropna()
+        if live_vals.empty:
+            continue
+        cats = sorted(set(train[col].dropna()) | set(live_vals))
         expected = train[col].value_counts(normalize=True).reindex(cats, fill_value=0)
-        observed = live[col].value_counts().reindex(cats, fill_value=0)
-        expected_counts = (expected * len(live)).clip(lower=0.5)
+        observed = live_vals.value_counts().reindex(cats, fill_value=0)
+        if observed.sum() == 0:
+            continue
+        expected_counts = (expected * observed.sum()).clip(lower=0.5)
         expected_counts *= observed.sum() / expected_counts.sum()
         _, p = stats.chisquare(observed, expected_counts)
         print(f"{col:16s} chi2 p-value = {p:.4f}  {'DRIFT' if p < 0.05 else 'ok'}")

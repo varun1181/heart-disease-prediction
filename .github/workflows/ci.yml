@@ -18,7 +18,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt pytest
       - name: Syntax check
-        run: python -m py_compile app.py train_model.py
+        run: python -m py_compile app.py train_model.py monitoring.py make_artifacts.py simulate_traffic.py
       - name: Model test
         run: pytest -q
 

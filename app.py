@@ -82,9 +82,12 @@ def load_artifacts():
         raise FileNotFoundError("preprocessor.pkl not found.")
     try:
         preprocessor = joblib.load("preprocessor.pkl")
-    except Exception:
-        with open("preprocessor.pkl", "rb") as f:
-            preprocessor = pickle.load(f)
+    except Exception as joblib_err:
+        try:
+            with open("preprocessor.pkl", "rb") as f:
+                preprocessor = pickle.load(f)
+        except Exception:
+            raise joblib_err
     path = "model.keras" if os.path.exists("model.keras") else "heart_disease_ann.keras"
     if not os.path.exists(path):
         raise FileNotFoundError("model.keras not found.")
@@ -124,14 +127,22 @@ def drift_table(live, ref):
     rows = []
     for col, sample in ref["numeric"].items():
         if col in live:
-            res = stats.ks_2samp(sample, live[col].dropna())
+            vals = live[col].dropna()
+            if len(vals) == 0:
+                continue
+            res = stats.ks_2samp(sample, vals)
             rows.append({"Feature": col, "Type": "Numeric", "Test": "KS",
                          "Effect size": float(res.statistic), "p-value": float(res.pvalue)})
     for col, props in ref["categorical"].items():
         if col in live:
-            cats = sorted(set(props) | set(live[col].dropna().unique()))
+            live_col = live[col].dropna()
+            if len(live_col) == 0:
+                continue
+            cats = sorted(set(props) | set(live_col.unique()))
             q = np.array([props.get(c, 0.0) for c in cats])
-            obs = live[col].value_counts().reindex(cats, fill_value=0).to_numpy()
+            obs = live_col.value_counts().reindex(cats, fill_value=0).to_numpy()
+            if obs.sum() == 0:
+                continue
             tvd = 0.5 * np.abs(obs / obs.sum() - q).sum()
             exp = np.clip(q * obs.sum(), 0.5, None)
             exp = exp * obs.sum() / exp.sum()
@@ -139,6 +150,8 @@ def drift_table(live, ref):
                          "Effect size": float(tvd),
                          "p-value": float(stats.chisquare(obs, exp).pvalue)})
     df = pd.DataFrame(rows)
+    if df.empty:
+        return df
     df["Status"] = np.where((df["p-value"] < 0.05) & (df["Effect size"] >= 0.2),
                             "⚠️ Drift", "✅ OK")
     return df
@@ -177,8 +190,9 @@ with st.sidebar:
     st.divider()
     st.markdown("### 📡 Live Monitoring")
     m1, m2 = st.columns(2)
+    has_scores = log is not None and not log.empty and "score" in log.columns
     m1.metric("Logged inferences", 0 if log is None else len(log))
-    m2.metric("Avg score", "—" if log is None or log.empty else f"{log['score'].mean():.2f}")
+    m2.metric("Avg score", f"{log['score'].mean():.2f}" if has_scores else "—")
     st.divider()
     st.caption("⚕️ Academic demonstration only. Not a substitute for professional medical advice.")
 
@@ -375,40 +389,44 @@ with tab_lineage:
 # ═══════════════════ TAB 3: DATA DRIFT & MONITORING ════════════════════════════
 with tab_drift:
     st.subheader("Live inputs compared with training data")
-    if log is None or log.empty:
+    log_latest = read_log()
+    if log_latest is None or log_latest.empty or "score" not in log_latest.columns:
         st.info("No predictions logged yet. Make a prediction in the first tab.")
     else:
         k1, k2, k3 = st.columns(3)
-        k1.metric("Logged predictions", len(log))
+        k1.metric("Logged predictions", len(log_latest))
         delta = None
         if info:
-            delta = f"{log['score'].mean() - info['test_mean_score']:+.3f} vs test set"
-        k2.metric("Average live score", f"{log['score'].mean():.3f}", delta)
+            delta = f"{log_latest['score'].mean() - info['test_mean_score']:+.3f} vs test set"
+        k2.metric("Average live score", f"{log_latest['score'].mean():.3f}", delta)
         k3.metric(f"Flagged high risk (≥ {THRESHOLD:.2f})",
-                  f"{(log['score'] >= THRESHOLD).mean():.0%}")
+                  f"{(log_latest['score'] >= THRESHOLD).mean():.0%}")
 
         st.markdown("**Distribution of live scores**")
-        counts, edges = np.histogram(log["score"], bins=10, range=(0, 1))
+        counts, edges = np.histogram(log_latest["score"].dropna(), bins=10, range=(0, 1))
         st.bar_chart(pd.DataFrame(
             {"Predictions": counts},
             index=[f"{edges[i]:.1f}-{edges[i + 1]:.1f}" for i in range(10)]))
 
         if not info:
             st.info("Run `python make_artifacts.py` to enable the drift table.")
-        elif len(log) < 30:
-            st.warning(f"Only {len(log)} predictions logged. Drift tests need at least 30.")
+        elif len(log_latest) < 30:
+            st.warning(f"Only {len(log_latest)} predictions logged. Drift tests need at least 30.")
         else:
-            table = drift_table(log, info["reference"])
-            flagged = int((table["Status"] != "✅ OK").sum())
-            st.markdown(f"**{flagged} of {len(table)} features flagged**")
-            st.dataframe(table, hide_index=True, use_container_width=True, column_config={
-                "Effect size": st.column_config.NumberColumn(format="%.3f"),
-                "p-value": st.column_config.NumberColumn(format="%.4f")})
-            st.caption(
-                "A feature is flagged only when the test is significant (p < 0.05) and the "
-                "effect size is at least 0.2. The effect size is the KS statistic for numeric "
-                "features and the total variation distance for categories. Testing with your "
-                "own varied inputs will naturally look different from the survey data."
-            )
-        st.download_button("Download prediction log", log.to_csv(index=False),
+            table = drift_table(log_latest, info["reference"])
+            if table.empty:
+                st.info("No comparable feature columns found in prediction log.")
+            else:
+                flagged = int((table["Status"] != "✅ OK").sum())
+                st.markdown(f"**{flagged} of {len(table)} features flagged**")
+                st.dataframe(table, hide_index=True, use_container_width=True, column_config={
+                    "Effect size": st.column_config.NumberColumn(format="%.3f"),
+                    "p-value": st.column_config.NumberColumn(format="%.4f")})
+                st.caption(
+                    "A feature is flagged only when the test is significant (p < 0.05) and the "
+                    "effect size is at least 0.2. The effect size is the KS statistic for numeric "
+                    "features and the total variation distance for categories. Testing with your "
+                    "own varied inputs will naturally look different from the survey data."
+                )
+        st.download_button("Download prediction log", log_latest.to_csv(index=False),
                            "prediction_log.csv", "text/csv")

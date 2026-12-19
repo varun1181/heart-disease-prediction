@@ -2,11 +2,12 @@ pandas
 numpy
 matplotlib
 seaborn
-streamlit>=1.32
+scikit-learn==1.6.1
 tensorflow
 optuna
 imbalanced-learn
-streamlit
+streamlit>=1.32
+mlflow
 python-docx
 joblib
 nbformat
