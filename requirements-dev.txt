@@ -1,0 +1,10 @@
+-r requirements.txt
+mlflow
+optuna
+imbalanced-learn
+matplotlib
+seaborn
+python-docx
+nbformat
+ipykernel
+dvc
