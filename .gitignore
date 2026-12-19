@@ -6,3 +6,4 @@ venv/
 mlruns
 mlflow.db
 prediction_log.csv
+prediction_log*.csv
