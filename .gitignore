@@ -1,0 +1,5 @@
+__pycache__/
+*.csv
+*.docx
+venv/
+.ipynb_checkpoints/

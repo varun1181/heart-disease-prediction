@@ -1,0 +1,13 @@
+pandas
+numpy
+matplotlib
+seaborn
+scikit-learn==1.6.1
+tensorflow
+optuna
+imbalanced-learn
+streamlit
+python-docx
+joblib
+nbformat
+ipykernel
