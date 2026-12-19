@@ -3,3 +3,5 @@ __pycache__/
 *.docx
 venv/
 .ipynb_checkpoints/
+mlruns
+mlflow.db

@@ -1,5 +1,6 @@
 """
 Standalone training script for the Heart Disease Prediction ANN project.
+Now with MLflow experiment tracking.
 Produces:
   - model.keras (and heart_disease_ann.keras)
   - preprocessor.pkl
@@ -9,6 +10,7 @@ import os
 import warnings
 
 import joblib
+import mlflow
 import numpy as np
 import optuna
 import pandas as pd
@@ -51,6 +53,8 @@ OHE_COLS = [
 ]
 ORD_COLS = ["AgeCategory", "GenHealth"]
 
+THRESHOLDS = [0.50, 0.60, 0.70, 0.75]
+
 
 def build_optimizer(name: str, lr: float):
     return {
@@ -67,8 +71,11 @@ def load_and_clean_data(csv_path: str) -> pd.DataFrame:
         )
     df = pd.read_csv(csv_path)
     print(f"Loaded {csv_path}: {df.shape}")
+    rows_before = len(df)
     df = df.drop_duplicates().reset_index(drop=True)
     print(f"After deduplication: {df.shape}")
+    mlflow.log_param("rows_raw", rows_before)
+    mlflow.log_param("rows_after_dedup", len(df))
 
     df = df.rename(columns={"Sex": "gender", "Race": "origin"})
     df["HeartDisease"] = df["HeartDisease"].map({"Yes": 1, "No": 0}).astype("int32")
@@ -145,12 +152,16 @@ def run_optuna_tuning(x_train, y_train, class_weights: dict, n_trials: int = 10)
             callbacks=[es],
             verbose=0,
         )
-        return max(hist.history["val_auc"])
+        score = max(hist.history["val_auc"])
+        # MLflow: record every Optuna trial's score as one point on a chart
+        mlflow.log_metric("trial_val_auc", score, step=trial.number)
+        return score
 
     study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=42))
     study.optimize(objective, n_trials=n_trials, show_progress_bar=True)
     print("Best Val AUC:", study.best_value)
     print("Best Params:", study.best_params)
+    mlflow.log_metric("best_trial_val_auc", study.best_value)
     return study.best_params
 
 
@@ -160,6 +171,17 @@ def main():
     parser.add_argument("--trials", type=int, default=10, help="Number of Optuna trials (0 to use preset best params)")
     parser.add_argument("--epochs", type=int, default=25, help="Training epochs for final model")
     args = parser.parse_args()
+
+    # MLflow: one run per execution of this script
+    mlflow.set_experiment("heart-disease-ann")
+    mlflow.start_run(run_name=f"trials{args.trials}_epochs{args.epochs}")
+    mlflow.log_params({
+        "data_file": args.data,
+        "optuna_trials": args.trials,
+        "final_epochs": args.epochs,
+        "test_size": 0.2,
+        "seed": 42,
+    })
 
     tf.keras.utils.set_random_seed(42)
     df = load_and_clean_data(args.data)
@@ -194,6 +216,11 @@ def main():
             "units3": 96, "dropout3": 0.03925608395448846, "reg3": 1.5793667002723716e-05,
         }
 
+    # MLflow: record the settings used for the final model
+    mlflow.log_params({f"best_{k}": v for k, v in best_params.items()})
+    mlflow.log_param("class_weight_0", class_weights[0])
+    mlflow.log_param("class_weight_1", class_weights[1])
+
     best_model = build_ann_from_params(x_train_t.shape[1], best_params)
     best_model.compile(
         optimizer=build_optimizer(best_params["optimizer"], best_params["learning_rate"]),
@@ -201,7 +228,7 @@ def main():
         metrics=["accuracy", AUC(name="auc"), Recall(name="recall"), Precision(name="precision")],
     )
     es = EarlyStopping(monitor="val_auc", mode="max", patience=5, restore_best_weights=True)
-    best_model.fit(
+    history = best_model.fit(
         x_train_t,
         y_train,
         epochs=args.epochs,
@@ -212,27 +239,55 @@ def main():
         verbose=1,
     )
 
+    # MLflow: training curves (one point per epoch)
+    for epoch, (loss, val_loss, val_auc) in enumerate(
+        zip(history.history["loss"], history.history["val_loss"], history.history["val_auc"])
+    ):
+        mlflow.log_metric("train_loss", loss, step=epoch)
+        mlflow.log_metric("val_loss", val_loss, step=epoch)
+        mlflow.log_metric("val_auc", val_auc, step=epoch)
+    mlflow.log_metric("epochs_trained", len(history.history["loss"]))
+
     y_prob = best_model.predict(x_test_t, verbose=0).ravel()
     y_pred = (y_prob >= 0.50).astype(int)
-    print(f"\nTest ROC-AUC: {roc_auc_score(y_test, y_prob):.4f}")
-    print(f"Test PR-AUC : {average_precision_score(y_test, y_prob):.4f}")
+    roc_auc = roc_auc_score(y_test, y_prob)
+    pr_auc = average_precision_score(y_test, y_prob)
+    print(f"\nTest ROC-AUC: {roc_auc:.4f}")
+    print(f"Test PR-AUC : {pr_auc:.4f}")
     print("Confusion Matrix (t=0.50):\n", confusion_matrix(y_test, y_pred))
     print("Classification Report (t=0.50):\n", classification_report(y_test, y_pred))
 
-    for t in [0.50, 0.60, 0.70, 0.75]:
+    # MLflow: test results
+    mlflow.log_metric("test_roc_auc", roc_auc)
+    mlflow.log_metric("test_pr_auc", pr_auc)
+
+    for t in THRESHOLDS:
         p = (y_prob >= t).astype(int)
+        acc = accuracy_score(y_test, p)
+        rec = recall_score(y_test, p)
+        prec = precision_score(y_test, p, zero_division=0)
+        f1 = f1_score(y_test, p)
         print(
-            f"t={t:.2f} | Acc={accuracy_score(y_test, p):.4f} | "
-            f"Recall={recall_score(y_test, p):.4f} | "
-            f"Prec={precision_score(y_test, p, zero_division=0):.4f} | "
-            f"F1={f1_score(y_test, p):.4f}"
+            f"t={t:.2f} | Acc={acc:.4f} | Recall={rec:.4f} | "
+            f"Prec={prec:.4f} | F1={f1:.4f}"
         )
+        tag = f"t{int(round(t * 100))}"
+        mlflow.log_metric(f"accuracy_{tag}", acc)
+        mlflow.log_metric(f"recall_{tag}", rec)
+        mlflow.log_metric(f"precision_{tag}", prec)
+        mlflow.log_metric(f"f1_{tag}", f1)
 
     best_model.save("model.keras")
     best_model.save("heart_disease_ann.keras")
     joblib.dump(preprocessor, "preprocessor.pkl")
     print("\nSaved model.keras, heart_disease_ann.keras, and preprocessor.pkl!")
 
+    # MLflow: keep a copy of the files produced by this run
+    mlflow.log_artifact("model.keras")
+    mlflow.log_artifact("preprocessor.pkl")
+    mlflow.end_run()
+
 
 if __name__ == "__main__":
     main()
+    
