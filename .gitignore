@@ -5,3 +5,4 @@ venv/
 .ipynb_checkpoints/
 mlruns
 mlflow.db
+prediction_log.csv

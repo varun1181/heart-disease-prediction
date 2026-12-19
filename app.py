@@ -5,6 +5,8 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import tensorflow as tf
+from monitoring import log_prediction
+
 
 # ── Page config ────────────────────────────────────────────────────────────────
 st.set_page_config(
@@ -303,6 +305,13 @@ if submitted:
         X_transformed = preprocessor.transform(row)
         prob = float(model.predict(X_transformed, verbose=0)[0][0])
         prediction = int(prob >= DECISION_THRESHOLD)
+
+        # Monitoring: save this prediction to prediction_log.csv
+        try:
+            log_prediction(row, prob)
+        except Exception as log_err:
+            st.warning(f"Logging failed: {log_err}")
+
         pct = min(max(prob * 100.0, 0.0), 100.0)
 
         st.divider()
