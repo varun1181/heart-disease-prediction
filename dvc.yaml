@@ -1,0 +1,13 @@
+stages:
+  train:
+    cmd: python train_model.py --trials 0 --epochs 25
+    deps:
+    - heart_2020_cleaned.csv
+    - train_model.py
+    outs:
+    - heart_disease_ann.keras:
+        cache: false
+    - model.keras:
+        cache: false
+    - preprocessor.pkl:
+        cache: false

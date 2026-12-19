@@ -1,0 +1,26 @@
+schema: '2.0'
+stages:
+  train:
+    cmd: python train_model.py --trials 0 --epochs 25
+    deps:
+    - path: heart_2020_cleaned.csv
+      hash: md5
+      md5: f5a885ff39a113e797af67367b6bc2cf
+      size: 23264546
+    - path: train_model.py
+      hash: md5
+      md5: 14cb241e15299ec0a4ff467d6152512c
+      size: 11102
+    outs:
+    - path: heart_disease_ann.keras
+      hash: md5
+      md5: 33120b282afa40cd0c0d9c41d442d88b
+      size: 182451
+    - path: model.keras
+      hash: md5
+      md5: 33120b282afa40cd0c0d9c41d442d88b
+      size: 182451
+    - path: preprocessor.pkl
+      hash: md5
+      md5: 24607f8b474037d55db8f5eb5905a0fa
+      size: 7107
